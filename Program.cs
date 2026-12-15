@@ -1,45 +1,27 @@
 /**
- * Configures the Hello World web application, including static page serving,
- * page-load test logging, and the health endpoint.
+ * Configures the troubleshooting simulator web app: static diagnostics page, health endpoint,
+ * Azure App Service logging, and the opt-in simulation API.
  *
  * Behavior:
- * - Emits one test log at every supported verbosity level for each landing-page request
  * - Uses the Azure App Service diagnostics provider when hosted in Azure
- * - Serves the static landing page and exposes the /healthz endpoint
+ * - Serves the static landing page / diagnostics panel and exposes the /healthz endpoint
+ * - Maps /api/simulations only when Simulations:Enabled is true and the access guard allows it
+ * - Loading the page emits no simulation logs; the six-level log burst is an on-demand action
  */
+using HelloWorld.Simulations;
+
 var builder = WebApplication.CreateBuilder(args);
 builder.Logging.AddAzureWebAppDiagnostics();
+builder.Services.AddSimulations(builder.Configuration);
 
 var app = builder.Build();
-var pageLoadLogger = app.Services
-    .GetRequiredService<ILoggerFactory>()
-    .CreateLogger("HelloWorld.PageLoad");
-
-app.Use(async (context, next) =>
-{
-    var requestedPath = context.Request.Path;
-    var isPageRequest = HttpMethods.IsGet(context.Request.Method)
-        && (requestedPath == "/" || requestedPath == "/index.html");
-
-    await next();
-
-    if (!isPageRequest)
-    {
-        return;
-    }
-
-    pageLoadLogger.LogTrace("Test page-load log at Trace level for {Path}", requestedPath);
-    pageLoadLogger.LogDebug("Test page-load log at Debug level for {Path}", requestedPath);
-    pageLoadLogger.LogInformation("Test page-load log at Information level for {Path}", requestedPath);
-    pageLoadLogger.LogWarning("Test page-load log at Warning level for {Path}", requestedPath);
-    pageLoadLogger.LogError("Test page-load log at Error level for {Path}", requestedPath);
-    pageLoadLogger.LogCritical("Test page-load log at Critical level for {Path}", requestedPath);
-});
 
 // Serve wwwroot/index.html at "/" and other static assets.
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "healthy" }));
+
+app.MapSimulations();
 
 app.Run();

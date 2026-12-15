@@ -20,6 +20,8 @@
       margin: 0;
       min-height: 100vh;
       display: flex;
+      flex-direction: column;
+      gap: 24px;
       align-items: center;
       justify-content: center;
       font-family: "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
@@ -108,12 +110,153 @@
     }
 
     footer a { color: #fff; }
+
+    /* Troubleshooting simulator panel */
+    .panel {
+      max-width: 760px;
+      text-align: left;
+      padding: 32px;
+    }
+
+    .panel h2 {
+      margin: 0 0 6px;
+      font-size: 1.5rem;
+    }
+
+    .panel .intro {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    .notice {
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: rgba(0, 0, 0, 0.22);
+      border: 1px solid var(--card-border);
+    }
+
+    .scenarios {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 10px;
+    }
+
+    .scenario {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+    }
+
+    .scenario h3 {
+      margin: 0 0 2px;
+      font-size: 1rem;
+    }
+
+    .scenario p {
+      margin: 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    button {
+      font: inherit;
+      font-weight: 600;
+      font-size: 0.9rem;
+      padding: 8px 16px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: #ffffff;
+      color: #3b1d8f;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    button.secondary {
+      background: transparent;
+      color: #ffffff;
+      border-color: var(--card-border);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    button:focus-visible {
+      outline: 3px solid #ffffff;
+      outline-offset: 2px;
+    }
+
+    .status {
+      margin-top: 20px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: rgba(0, 0, 0, 0.22);
+      border: 1px solid var(--card-border);
+      display: grid;
+      gap: 10px;
+    }
+
+    .status-line {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .state {
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.2);
+    }
+
+    .state[data-state="running"] { background: #f5b301; color: #2b1a00; }
+    .state[data-state="completed"] { background: #3ccf7a; color: #002611; }
+    .state[data-state="stopped"] { background: #ffd8a8; color: #3d2200; }
+    .state[data-state="failed"] { background: #ff6b6b; color: #2b0000; }
+
+    .run-id code {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 0.85rem;
+      word-break: break-all;
+    }
+
+    .meta {
+      margin: 16px 0 0;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    @media (max-width: 560px) {
+      .scenario { flex-direction: column; align-items: flex-start; }
+    }
+
+    main.layout {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      align-items: center;
+    }
   </style>
 </head>
 <body>
-  <main class="card">
+  <main class="layout">
+  <section class="card" aria-labelledby="hello-title">
     <span class="wave" role="img" aria-label="waving hand">👋</span>
-    <h1>Hello, World 4!</h1>
+    <h1 id="hello-title">Hello, World 4!</h1>
     <p class="subtitle">Running on ASP.NET Core &amp; .NET 10, ready for Azure Web Apps.</p>
     <div class="badges">
       <span class="badge">⚡ .NET 10</span>
@@ -123,6 +266,270 @@
     <footer>
       Health check: <a href="/healthz">/healthz</a>
     </footer>
+  </section>
+
+  <section class="card panel" aria-labelledby="sim-title">
+    <h2 id="sim-title">Troubleshooting simulator</h2>
+    <p class="intro">
+      Each action deliberately causes a bounded, real problem in this app so you can practice finding it
+      in metrics and logs. Only one simulation runs at a time; every run has a run ID that appears in the logs.
+    </p>
+
+    <p id="sim-notice" class="notice" hidden></p>
+
+    <ul id="sim-scenarios" class="scenarios" hidden></ul>
+
+    <div id="sim-status" class="status" hidden>
+      <div class="status-line" role="status" aria-live="polite" aria-atomic="true">
+        <span id="sim-state" class="state" data-state="idle">Idle</span>
+        <span id="sim-message">No simulation has run yet.</span>
+      </div>
+      <div class="status-line run-id">
+        <span>Run ID: <code id="sim-run-id">—</code></span>
+        <button type="button" id="sim-copy" class="secondary" disabled>Copy run ID</button>
+        <button type="button" id="sim-stop" class="secondary" disabled>Stop</button>
+      </div>
+    </div>
+
+    <p id="sim-meta" class="meta" hidden></p>
+  </section>
   </main>
+
+  <script>
+    // Diagnostics panel: loads simulator status, starts scenarios, polls background runs, and shows run IDs.
+    (() => {
+      const api = '/api/simulations';
+      const scenarios = [
+        {
+          id: 'cpu-spike', title: 'CPU spike', kind: 'background',
+          expect: p => `Busy-loops ${p.cpuSpikeWorkers} thread for ${p.cpuSpikeSeconds}s. Expect a short CPU increase; 1-minute metrics may smooth it out.`
+        },
+        {
+          id: 'cpu-sustained', title: 'Sustained high CPU', kind: 'background',
+          expect: p => `Busy-loops ${p.sustainedCpuWorkers} thread(s) for ${p.sustainedCpuSeconds}s (or until stopped). Expect a clear CPU plateau, then recovery.`
+        },
+        {
+          id: 'memory-pressure', title: 'Memory pressure', kind: 'background',
+          expect: p => `Allocates and holds ${p.memoryMiB} MiB for ${p.memoryHoldSeconds}s (or until stopped). Working set may not drop immediately after release.`
+        },
+        {
+          id: 'slow-response', title: 'Slow response', kind: 'inline',
+          expect: p => `Delays this request by ${p.slowResponseSeconds}s, then returns HTTP 200. Expect high latency in request metrics.`
+        },
+        {
+          id: 'http-500', title: 'HTTP 500 error', kind: 'inline',
+          expect: () => 'Returns a synthetic HTTP 500 with an Error log and exception. The app keeps running.'
+        },
+        {
+          id: 'dependency-failure', title: 'Dependency failure', kind: 'inline',
+          expect: () => 'A fake "inventory-api" call fails immediately; the request returns HTTP 502 with an Error log.'
+        },
+        {
+          id: 'dependency-timeout', title: 'Dependency timeout', kind: 'inline',
+          expect: p => `A fake "inventory-api" call hangs for ${p.dependencyTimeoutSeconds}s; the request returns HTTP 504 with an Error log.`
+        },
+        {
+          id: 'log-burst', title: 'Emit test logs', kind: 'inline',
+          expect: () => 'Writes one log at each level: Trace, Debug, Information, Warning, Error, and Critical, all with the same run ID.'
+        }
+      ];
+      const titles = Object.fromEntries(scenarios.map(s => [s.id, s.title]));
+
+      const el = id => document.getElementById(id);
+      const notice = el('sim-notice');
+      const list = el('sim-scenarios');
+      const status = el('sim-status');
+      const stateChip = el('sim-state');
+      const message = el('sim-message');
+      const runIdEl = el('sim-run-id');
+      const copyButton = el('sim-copy');
+      const stopButton = el('sim-stop');
+      const meta = el('sim-meta');
+
+      let token = null;
+      let active = null;
+      let inFlight = false;
+      let trackedRunId = null;
+      let pollTimer = null;
+      let rendered = false;
+
+      const seconds = ms => `${(ms / 1000).toFixed(1)}s`;
+
+      function setState(state, text, runId) {
+        stateChip.dataset.state = state;
+        stateChip.textContent = state.charAt(0).toUpperCase() + state.slice(1);
+        message.textContent = text;
+        if (runId !== undefined) {
+          runIdEl.textContent = runId || '—';
+          copyButton.disabled = !runId;
+        }
+      }
+
+      function updateButtons() {
+        const locked = inFlight || active !== null;
+        list.querySelectorAll('button[data-scenario]').forEach(b => { b.disabled = locked; });
+        stopButton.disabled = !(active && active.isBackground);
+      }
+
+      function showNotice(text) {
+        notice.textContent = text;
+        notice.hidden = false;
+        list.hidden = true;
+        status.hidden = true;
+      }
+
+      function render(presets) {
+        list.replaceChildren(...scenarios.map(s => {
+          const item = document.createElement('li');
+          item.className = 'scenario';
+          const text = document.createElement('div');
+          const heading = document.createElement('h3');
+          heading.textContent = s.title;
+          const detail = document.createElement('p');
+          detail.id = `sim-expect-${s.id}`;
+          detail.textContent = s.expect(presets);
+          text.append(heading, detail);
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.scenario = s.id;
+          button.textContent = 'Run';
+          button.setAttribute('aria-label', `Run ${s.title}`);
+          button.setAttribute('aria-describedby', detail.id);
+          button.addEventListener('click', () => start(s));
+          item.append(text, button);
+          return item;
+        }));
+        list.hidden = false;
+        status.hidden = false;
+        notice.hidden = true;
+        rendered = true;
+      }
+
+      async function readJson(response) {
+        try { return await response.json(); } catch { return {}; }
+      }
+
+      async function refresh() {
+        let response;
+        try {
+          response = await fetch(api, { credentials: 'same-origin', cache: 'no-store' });
+        } catch {
+          if (rendered) { setState('failed', 'Could not reach the app to refresh status.'); }
+          else { showNotice('Could not reach the simulator API.'); }
+          return;
+        }
+
+        if (response.status === 404) {
+          showNotice('Simulations are disabled on this app. See the README to enable them locally or on a protected test app.');
+          return;
+        }
+        if (!response.ok) {
+          const problem = await readJson(response);
+          showNotice(problem.title || `Simulator unavailable (HTTP ${response.status}).`);
+          return;
+        }
+
+        const state = await response.json();
+        token = state.requestToken;
+        if (!rendered) { render(state.presets); }
+        meta.textContent = `Instance: ${state.instance} · Access: ${state.accessMode}`;
+        meta.hidden = false;
+
+        const previous = active;
+        active = state.active;
+        if (active) {
+          trackedRunId = active.runId;
+          const total = active.expectedDurationMs ? ` of ${seconds(active.expectedDurationMs)}` : '';
+          setState('running', `${titles[active.scenario] || active.scenario} running: ${seconds(active.elapsedMs)}${total}.`, active.runId);
+          schedulePoll();
+        } else if (previous && state.lastResult && state.lastResult.runId === trackedRunId) {
+          const r = state.lastResult;
+          setState(r.outcome, `${titles[r.scenario] || r.scenario} ${r.outcome} after ${seconds(r.elapsedMs)}.`, r.runId);
+        }
+        updateButtons();
+      }
+
+      function schedulePoll() {
+        clearTimeout(pollTimer);
+        pollTimer = setTimeout(refresh, 1000);
+      }
+
+      async function post(path) {
+        if (!token) { await refresh(); }
+        return fetch(`${api}/${path}`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'X-CSRF-TOKEN': token || '' }
+        });
+      }
+
+      async function start(scenario) {
+        inFlight = true;
+        updateButtons();
+        setState('running', `Starting ${scenario.title}…`, null);
+        const started = performance.now();
+        try {
+          const response = await post(scenario.id);
+          const body = await readJson(response);
+          const elapsed = performance.now() - started;
+
+          if (response.status === 409) {
+            setState('failed', body.title || 'Another simulation is already running.', body.activeRunId || null);
+            schedulePoll();
+          } else if (response.status === 400) {
+            token = null;
+            setState('failed', body.title || 'The request was rejected. Reload the page and try again.', null);
+          } else if (scenario.kind === 'background' && response.status === 202) {
+            trackedRunId = body.runId;
+            active = { runId: body.runId, scenario: scenario.id, isBackground: true, elapsedMs: 0, expectedDurationMs: body.expectedDurationMs };
+            setState('running', `${scenario.title} running.`, body.runId);
+            schedulePoll();
+          } else if (scenario.kind === 'inline' && body.runId) {
+            const code = body.errorCode ? ` (${body.errorCode})` : '';
+            setState('completed', `${scenario.title}: returned HTTP ${response.status}${code} after ${seconds(elapsed)}.`, body.runId);
+          } else {
+            setState('failed', body.title || `Unexpected response: HTTP ${response.status}.`, null);
+          }
+        } catch {
+          setState('failed', `${scenario.title}: the request did not complete.`, null);
+        } finally {
+          inFlight = false;
+          updateButtons();
+        }
+      }
+
+      stopButton.addEventListener('click', async () => {
+        if (!active) { return; }
+        stopButton.disabled = true;
+        const response = await post(`runs/${encodeURIComponent(active.runId)}/stop`);
+        if (!response.ok) {
+          const body = await readJson(response);
+          message.textContent = body.title || `Stop failed (HTTP ${response.status}).`;
+        } else {
+          message.textContent = 'Stopping…';
+        }
+        await refresh();
+      });
+
+      copyButton.addEventListener('click', async () => {
+        const runId = runIdEl.textContent;
+        try {
+          await navigator.clipboard.writeText(runId);
+          copyButton.textContent = 'Copied';
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents(runIdEl);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          copyButton.textContent = 'Selected – press Ctrl+C';
+        }
+        setTimeout(() => { copyButton.textContent = 'Copy run ID'; }, 2000);
+      });
+
+      refresh();
+    })();
+  </script>
 </body>
 </html>
