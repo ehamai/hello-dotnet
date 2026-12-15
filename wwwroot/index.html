@@ -16,6 +16,8 @@
 
     * { box-sizing: border-box; }
 
+    [hidden] { display: none !important; }
+
     body {
       margin: 0;
       min-height: 100vh;
@@ -134,6 +136,21 @@
       border-radius: 12px;
       background: rgba(0, 0, 0, 0.22);
       border: 1px solid var(--card-border);
+    }
+
+    .access-form {
+      display: grid;
+      gap: 8px;
+      justify-items: start;
+    }
+
+    .access-form input {
+      width: 100%;
+      max-width: 360px;
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font: inherit;
     }
 
     .scenarios {
@@ -275,7 +292,14 @@
       in metrics and logs. Only one simulation runs at a time; every run has a run ID that appears in the logs.
     </p>
 
-    <p id="sim-notice" class="notice" hidden></p>
+    <p id="sim-notice" class="notice" role="status" hidden></p>
+
+    <form id="sim-access" class="access-form" autocomplete="off" hidden>
+      <label for="sim-access-key">Simulator access key</label>
+      <input id="sim-access-key" type="password" maxlength="64" required
+             pattern="[0-9A-Fa-f]{64}" title="Enter the 64-character hexadecimal access key." />
+      <button type="submit">Unlock simulator</button>
+    </form>
 
     <ul id="sim-scenarios" class="scenarios" hidden></ul>
 
@@ -296,7 +320,7 @@
   </main>
 
   <script>
-    // Diagnostics panel: loads simulator status, starts scenarios, polls background runs, and shows run IDs.
+    // Checks simulator access, starts scenarios, and polls background runs for results.
     (() => {
       const api = '/api/simulations';
       const scenarios = [
@@ -337,6 +361,8 @@
 
       const el = id => document.getElementById(id);
       const notice = el('sim-notice');
+      const accessForm = el('sim-access');
+      const accessKeyInput = el('sim-access-key');
       const list = el('sim-scenarios');
       const status = el('sim-status');
       const stateChip = el('sim-state');
@@ -347,6 +373,7 @@
       const meta = el('sim-meta');
 
       let token = null;
+      let accessKey = '';
       let active = null;
       let inFlight = false;
       let trackedRunId = null;
@@ -371,11 +398,13 @@
         stopButton.disabled = !(active && active.isBackground);
       }
 
-      function showNotice(text) {
+      function showNotice(text, needsKey = false) {
         notice.textContent = text;
         notice.hidden = false;
+        accessForm.hidden = !needsKey;
         list.hidden = true;
         status.hidden = true;
+        meta.hidden = true;
       }
 
       function render(presets) {
@@ -409,29 +438,62 @@
         try { return await response.json(); } catch { return {}; }
       }
 
+      function request(path, options = {}) {
+        const headers = { ...options.headers };
+        if (accessKey) { headers.Authorization = `Bearer ${accessKey}`; }
+        return fetch(path, { ...options, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+      }
+
+      accessForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (window.location.protocol !== 'https:') { return; }
+        accessKey = accessKeyInput.value;
+        accessKeyInput.value = '';
+        const button = accessForm.querySelector('button');
+        button.disabled = true;
+        try {
+          await refresh();
+          if (accessForm.hidden && !list.hidden) { list.querySelector('button:not(:disabled)')?.focus(); }
+          else if (!accessForm.hidden) { accessKeyInput.focus(); }
+        } finally {
+          button.disabled = false;
+        }
+      });
+
       async function refresh() {
         let response;
         try {
-          response = await fetch(api, { credentials: 'same-origin', cache: 'no-store' });
+          response = await request(api);
         } catch {
-          if (rendered) { setState('failed', 'Could not reach the app to refresh status.'); }
-          else { showNotice('Could not reach the simulator API.'); }
+          if (rendered && !status.hidden) { setState('failed', 'Could not reach the app to refresh status.'); }
+          else { showNotice('Could not reach the simulator API. Reload the page to retry.'); }
           return;
         }
 
         if (response.status === 404) {
-          showNotice('Simulations are disabled on this app. See the README to enable them locally or on a protected test app.');
+          showNotice('Simulations are disabled on this deployment.');
           return;
         }
         if (!response.ok) {
           const problem = await readJson(response);
-          showNotice(problem.title || `Simulator unavailable (HTTP ${response.status}).`);
+          const needsKey = response.status === 401 && response.headers.get('WWW-Authenticate') === 'Bearer';
+          accessKey = '';
+          token = null;
+          showNotice(problem.detail || problem.title || `Simulator unavailable (HTTP ${response.status}).`, needsKey);
           return;
         }
 
-        const state = await response.json();
+        const state = await readJson(response);
+        if (!state.presets || !state.requestToken) {
+          showNotice('The simulator did not return status. If prompted to sign in, sign in and then reload.');
+          return;
+        }
         token = state.requestToken;
         if (!rendered) { render(state.presets); }
+        notice.hidden = true;
+        accessForm.hidden = true;
+        list.hidden = false;
+        status.hidden = false;
         meta.textContent = `Instance: ${state.instance} · Access: ${state.accessMode}`;
         meta.hidden = false;
 
@@ -456,10 +518,8 @@
 
       async function post(path) {
         if (!token) { await refresh(); }
-        return fetch(`${api}/${path}`, {
+        return request(`${api}/${path}`, {
           method: 'POST',
-          credentials: 'same-origin',
-          cache: 'no-store',
           headers: { 'X-CSRF-TOKEN': token || '' }
         });
       }
@@ -474,7 +534,9 @@
           const body = await readJson(response);
           const elapsed = performance.now() - started;
 
-          if (response.status === 409) {
+          if (response.status === 401) {
+            await refresh();
+          } else if (response.status === 409) {
             setState('failed', body.title || 'Another simulation is already running.', body.activeRunId || null);
             schedulePoll();
           } else if (response.status === 400) {

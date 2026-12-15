@@ -2,7 +2,7 @@
  * Integration tests for the troubleshooting simulator API, run against the real app via WebApplicationFactory.
  *
  * Behavior:
- * - Covers fail-closed mapping (disabled, missing App Service Authentication), access checks, and antiforgery
+ * - Covers default-on behavior, explicit disablement, hosted access checks, and antiforgery
  * - Verifies the one-run gate (409), Stop and deadline cleanup, inline status codes, and the six-level log burst
  * - Captures only HelloWorld.Simulations log events, filtered by the app's real appsettings levels
  *
@@ -11,7 +11,9 @@
  */
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text.Json;
 using HelloWorld.Simulations;
 using Microsoft.AspNetCore.Builder;
@@ -26,7 +28,7 @@ namespace HelloWorld.Tests;
 public sealed class SimulationEndpointTests
 {
     [Fact]
-    public async Task Disabled_by_default_maps_no_simulation_endpoints_and_page_load_emits_no_simulation_logs()
+    public async Task Explicitly_disabling_simulations_maps_no_simulation_endpoints()
     {
         using var factory = new SimulatorFactory(enabled: false);
         using var client = factory.CreateClient();
@@ -40,14 +42,19 @@ public sealed class SimulationEndpointTests
         Assert.DoesNotContain(factory.Logs.Entries, e => e.EventId is >= 1000 and < 1700);
     }
 
-    [Fact]
-    public async Task Outside_development_endpoints_are_not_mapped_without_app_service_authentication()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("invalid")]
+    public async Task A_deployed_app_reports_that_access_is_not_configured_and_does_not_map_actions(string? accessKey)
     {
-        using var factory = new SimulatorFactory(environment: "Production");
+        using var factory = new SimulatorFactory(
+            environment: "Production",
+            settings: new() { ["Simulations:AccessKey"] = accessKey });
         using var client = factory.CreateClient();
 
-        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/simulations")).StatusCode);
-        Assert.Contains(factory.Logs.Entries, e => e.EventId == 1702 && e.Level == LogLevel.Error);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/api/simulations")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync("/api/simulations/cpu-spike", null)).StatusCode);
+        Assert.Contains(factory.Logs.Entries, e => e.EventId == 1702 && e.Level == LogLevel.Warning);
     }
 
     [Fact]
@@ -55,7 +62,7 @@ public sealed class SimulationEndpointTests
     {
         using var factory = new SimulatorFactory(
             environment: "Production",
-            settings: new() { ["WEBSITE_AUTH_ENABLED"] = "True" });
+            settings: new() { ["WEBSITE_INSTANCE_ID"] = "test-instance", ["WEBSITE_AUTH_ENABLED"] = "True" });
         using var client = factory.CreateClient();
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/simulations")).StatusCode);
@@ -71,6 +78,57 @@ public sealed class SimulationEndpointTests
         using var client = factory.CreateClient();
 
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/simulations")).StatusCode);
+    }
+
+    [Fact]
+    public async Task An_app_service_slot_cannot_use_the_development_loopback_mode()
+    {
+        using var factory = new SimulatorFactory(settings: new() { ["WEBSITE_INSTANCE_ID"] = "test-instance" });
+        using var client = factory.CreateClient();
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/api/simulations")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync("/api/simulations/log-burst", null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Local_development_does_not_accept_a_remote_hostname_on_a_loopback_connection()
+    {
+        using var factory = new SimulatorFactory();
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Host = "public-test.example";
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/simulations")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Access_key_unlocks_a_deployment_without_platform_auth_only_on_https()
+    {
+        var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        using var factory = new SimulatorFactory(
+            environment: "Production",
+            settings: new() { ["Simulations:AccessKey"] = key });
+        using var httpClient = factory.CreateClient();
+        httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        Assert.Equal(HttpStatusCode.Forbidden, (await httpClient.GetAsync("/api/simulations")).StatusCode);
+
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+        });
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/")).StatusCode);
+        using var locked = await client.GetAsync("/api/simulations");
+        Assert.Equal(HttpStatusCode.Unauthorized, locked.StatusCode);
+        Assert.Contains(locked.Headers.WwwAuthenticate, header => header.Scheme == "Bearer");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsync("/api/simulations/log-burst", null)).StatusCode);
+
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/simulations")).StatusCode);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/api/simulations/log-burst", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(client, "log-burst")).StatusCode);
+        Assert.DoesNotContain(factory.Logs.Entries, entry => entry.Message.Contains(key, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -90,7 +148,7 @@ public sealed class SimulationEndpointTests
     }
 
     [Fact]
-    public async Task Log_burst_emits_exactly_one_event_per_level_sharing_one_run_id()
+    public async Task The_default_simulator_emits_six_correlated_events_on_demand_only()
     {
         using var factory = new SimulatorFactory();
         using var client = factory.CreateClient();
@@ -239,7 +297,7 @@ public sealed class SimulationEndpointTests
     }
 
     private sealed class SimulatorFactory(
-        bool enabled = true,
+        bool? enabled = null,
         string environment = "Development",
         bool loopbackCaller = true,
         Dictionary<string, string?>? settings = null) : WebApplicationFactory<Program>
@@ -249,7 +307,11 @@ public sealed class SimulationEndpointTests
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment(environment);
-            builder.UseSetting("Simulations:Enabled", enabled ? "true" : "false");
+            if (enabled is bool enabledValue)
+            {
+                builder.UseSetting("Simulations:Enabled", enabledValue ? "true" : "false");
+            }
+
             foreach (var (key, value) in settings ?? [])
             {
                 builder.UseSetting(key, value);

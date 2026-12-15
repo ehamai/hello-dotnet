@@ -1,13 +1,14 @@
 # Hello World Troubleshooting Simulator — ASP.NET Core (.NET 10)
 
 A small ASP.NET Core web app targeting **.NET 10** for **Azure App Service (Web Apps)**.
-Besides a landing page, it includes an opt-in **troubleshooting simulator**. It
+Besides a landing page, it includes a built-in **troubleshooting simulator**. It
 deliberately causes bounded, real problems (CPU, memory, latency, errors, and
 dependency failures) and writes correlated logs at every level. Use it to see
 how monitoring and troubleshooting tools surface each issue.
 
-> ⚠️ Simulations are **disabled by default**. Enable them only locally or on an
-> isolated, access-protected test app or slot, never in production.
+The simulator is **enabled by default** in every deployment. Use it locally or
+on an isolated test app or slot. Remote actions require authentication; they
+are never available to anonymous callers.
 
 ## Endpoints
 
@@ -19,10 +20,9 @@ how monitoring and troubleshooting tools surface each issue.
 | POST   | `/api/simulations/{scenario}`            | Starts a scenario (see below)                                |
 | POST   | `/api/simulations/runs/{runId}/stop`     | Stops the active CPU or memory run                           |
 
-`/api/simulations/*` routes are **not mapped at all** unless simulations are
-enabled and the access guard allows them, so they return 404. Every POST needs
-the antiforgery token returned by the GET in the `X-CSRF-TOKEN` header, plus
-the matching cookie. The diagnostics panel handles this automatically.
+If remote access is not configured, the status route explains why and actions
+are not mapped. Every POST needs the antiforgery token returned by the GET in
+the `X-CSRF-TOKEN` header, plus the matching cookie. The panel handles both.
 
 ## Troubleshooting scenarios
 
@@ -67,7 +67,7 @@ only from the **Emit test logs** button. Events use stable IDs:
 | 1400      | Slow-response delay (Debug) |
 | 1500      | Synthetic HTTP 500 (Error, with exception) |
 | 1600–1602 | Fake dependency call (Debug) / failure (Error) / timeout (Error) |
-| 1700–1702 | Startup: simulations disabled / enabled (Warning) / blocked because platform authentication is off (Error) |
+| 1700–1702 | Startup: simulations disabled / enabled / locked because no access method is configured |
 | 1800      | Request denied: no access or bad antiforgery token (Warning) |
 
 Messages contain `RunId=<id>` and only preset values. They never include request
@@ -90,16 +90,18 @@ Then open the URL printed in the console (e.g. `http://localhost:5194`) or:
 curl http://localhost:5194/
 ```
 
-### Enable the simulator locally
+### Run the simulator locally
 
-Use the `simulations` launch profile. It runs in `Development`, listens only
-on `127.0.0.1`, and sets `Simulations__Enabled=true`:
+The `simulations` launch profile runs in `Development` and listens only on
+`127.0.0.1`:
 
 ```bash
 dotnet run --launch-profile simulations
 ```
 
-In `Development`, simulation requests from any non-loopback address get **403**.
+Local `Development` accepts simulation requests only from loopback addresses
+using a loopback hostname. App Service deployments never use this mode, even
+if their environment is set to `Development`.
 Watch CPU and memory in Task Manager, `dotnet-counters monitor -n HelloWorld`,
 or a similar tool.
 
@@ -112,34 +114,35 @@ dotnet test tests/HelloWorld.Tests
 The tests use shortened durations, which configuration may lower but never
 raise above the presets.
 
-## Enable the simulator on Azure (test app or slot only)
+## Access the simulator in a deployed test app or slot
 
-Outside `Development`, the simulator **fails closed**:
+Use an isolated test web app or slot, preferably on its own App Service plan
+because CPU and memory scenarios consume shared compute. No
+`Simulations__Enabled` setting is needed. If a deployment was explicitly set to
+`false`, remove that override to use the default.
 
-- Endpoints are mapped only when `Simulations__Enabled=true` **and** App Service
-  Authentication is on (`WEBSITE_AUTH_ENABLED=true`). Otherwise startup logs
-  event 1702, and every simulator route returns 404.
-- Each request must carry the platform-injected `X-MS-CLIENT-PRINCIPAL-ID`
-  header, or it gets **401**. App Service strips client-supplied copies of this
-  header when authentication is on. The access boundary is the platform's
-  authentication, not hidden UI.
+Choose an access method:
 
-Recommended setup:
+- **Azure App Service Authentication:** Enable Microsoft Entra ID, restrict
+  access to approved testers, and reject unauthenticated requests. The simulator
+  accepts the platform-injected identity only when App Service Authentication is
+  on. Do not manually set `WEBSITE_AUTH_ENABLED`.
+- **Access key:** For a deployment without App Service Authentication, keep
+  the rest of the site public and protect the simulator with a key. Generate a
+  separate key per deployment from 32 cryptographically random bytes encoded
+  as 64 hexadecimal characters. Store it as the secret app setting
+  `Simulations__AccessKey` (mark it as a **deployment slot setting** on Azure).
+  Open the app over HTTPS and enter the key in the panel. The browser keeps it
+  only until the page closes or reloads. API clients use `Authorization: Bearer
+  <key>`. Do not commit the key, pass it in a URL, or share it outside your test
+  group. Enable **HTTPS Only** on App Service. When terminating TLS at a proxy,
+  configure ASP.NET Core to accept the original scheme from that trusted proxy.
 
-1. Use a **dedicated test web app**, or an isolated deployment slot. Prefer its
-   own App Service plan, because CPU and memory scenarios consume the plan's
-   shared compute.
-2. Turn on **Authentication** with Microsoft Entra ID and set unauthenticated
-   requests to **HTTP 302 / 401** (not "allow"). Restrict access to approved
-   testers, for example by assigning users to the app registration.
-3. Add the app setting `Simulations__Enabled` = `true`. On a slot, mark it as a
-   **deployment slot setting** so a swap never carries it into production.
-4. Turn on **App Service logs → Application logging** with level **Verbose**.
-   Optionally, add a diagnostic setting that sends `AppServiceAppLogs` and
-   `AppServiceHTTPLogs` to Log Analytics.
-5. Run acceptance checks on **one instance**. Run state, caps, and the
-   one-at-a-time rule are per process, and the panel shows the instance it
-   reached.
+On Azure, turn on **App Service logs → Application logging** with level
+**Verbose**. Optionally, send `AppServiceAppLogs` and `AppServiceHTTPLogs` to
+Log Analytics. Run acceptance checks on **one instance**: run state, caps,
+and the one-at-a-time rule are per process, and the panel shows the instance
+it reached.
 
 ### Where to look
 
@@ -158,8 +161,7 @@ working set might not fall right after a memory run is released.
 
 - Click **Stop** in the panel, or `POST /api/simulations/runs/{runId}/stop`.
   Restarting the app also stops any run.
-- Remove `Simulations__Enabled` or set it to `false`, and the routes disappear
-  after restart.
+- Set `Simulations__Enabled=false` to remove the routes after restart.
 
 ## Deploy to Azure Web Apps (manual)
 

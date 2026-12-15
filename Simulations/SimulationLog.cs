@@ -86,8 +86,8 @@ public static partial class SimulationLog
     [LoggerMessage(1701, LogLevel.Warning, "Troubleshooting simulations are enabled in environment {Environment}. Access mode: {AccessMode}")]
     public static partial void Enabled(this ILogger logger, string environment, string accessMode);
 
-    [LoggerMessage(1702, LogLevel.Error, "Simulations:Enabled is true but App Service Authentication (WEBSITE_AUTH_ENABLED) is not on in environment {Environment}; simulation endpoints are NOT mapped.")]
-    public static partial void BlockedWithoutPlatformAuth(this ILogger logger, string environment);
+    [LoggerMessage(1702, LogLevel.Warning, "Simulator access is locked in environment {Environment}. Configure App Service Authentication or a valid Simulations:AccessKey.")]
+    public static partial void AccessNotConfigured(this ILogger logger, string environment);
 
     [LoggerMessage(1800, LogLevel.Warning, "Simulation request denied with HTTP {StatusCode}: {Reason}. Path={Path}")]
     public static partial void AccessDenied(this ILogger logger, int statusCode, string reason, string path);

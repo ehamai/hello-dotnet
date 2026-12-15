@@ -1,11 +1,11 @@
 /**
  * Configures the troubleshooting simulator web app: static diagnostics page, health endpoint,
- * Azure App Service logging, and the opt-in simulation API.
+ * Azure App Service logging, and the protected simulation API.
  *
  * Behavior:
  * - Uses the Azure App Service diagnostics provider when hosted in Azure
  * - Serves the static landing page / diagnostics panel and exposes the /healthz endpoint
- * - Maps /api/simulations only when Simulations:Enabled is true and the access guard allows it
+ * - Enables simulations by default while restricting who can run them
  * - Loading the page emits no simulation logs; the six-level log burst is an on-demand action
  */
 using HelloWorld.Simulations;

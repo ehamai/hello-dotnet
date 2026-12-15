@@ -2,7 +2,8 @@
  * Configuration for the troubleshooting simulations, bound from the "Simulations" section.
  *
  * Behavior:
- * - Enabled defaults to false; no simulation endpoints are mapped unless it is explicitly true
+ * - Enabled defaults to true; set it to false as an emergency stop for the feature
+ * - AccessKey optionally authorizes remote access without App Service Authentication
  * - Duration settings exist so tests and short local runs can use shorter presets
  * - Every configured duration is clamped to (0, built-in preset], so configuration can only
  *   shorten a scenario, never lengthen it; non-positive values fall back to the preset
@@ -13,7 +14,9 @@ public sealed class SimulationOptions
 {
     public const string SectionName = "Simulations";
 
-    public bool Enabled { get; init; }
+    public bool Enabled { get; init; } = true;
+
+    public string? AccessKey { get; init; }
 
     public TimeSpan? CpuSpikeDuration { get; init; }
 

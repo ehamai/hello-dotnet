@@ -2,13 +2,10 @@
  * Registers and maps the troubleshooting simulation API under /api/simulations.
  *
  * Behavior:
- * - Maps nothing unless Simulations:Enabled is true (fail closed)
- * - Access mode is chosen at startup:
- *   - Development: only loopback callers are allowed (403 otherwise)
- *   - Any other environment: endpoints are mapped only when App Service Authentication is on
- *     (WEBSITE_AUTH_ENABLED=true), and each request must carry the platform-injected
- *     X-MS-CLIENT-PRINCIPAL-ID header (401 otherwise). App Service strips client-supplied
- *     X-MS-CLIENT-PRINCIPAL* headers when authentication is enabled, so the header is trustworthy only then
+ * - Enabled by default; maps nothing when explicitly disabled
+ * - Local Development accepts loopback callers only, never on a detected App Service instance
+ * - Hosted deployments require a trusted App Service principal or a configured access key over HTTPS
+ * - When hosted without either access method, only a status route is mapped; actions fail closed
  * - GET returns status, presets, and an antiforgery request token; every POST validates that token
  * - CPU spike, sustained CPU, and memory pressure return 202 with a run ID and run in the background
  * - Slow response, HTTP 500, dependency failure/timeout, and log burst run inline and return the
@@ -18,7 +15,9 @@
  * Notes:
  * - No endpoint accepts load parameters; durations and sizes come from SimulationPresets
  */
+using System.Buffers;
 using System.Net;
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.Extensions.Options;
 
@@ -29,11 +28,14 @@ public static class SimulationEndpoints
     public const string RoutePrefix = "/api/simulations";
     public const string AntiforgeryHeaderName = "X-CSRF-TOKEN";
     public const string PrincipalIdHeaderName = "X-MS-CLIENT-PRINCIPAL-ID";
+    private const int AccessKeyByteCount = 32;
+    private const string BearerPrefix = "Bearer ";
 
     private enum AccessMode
     {
         LocalLoopback,
         AppServiceAuthentication,
+        AccessKey,
     }
 
     public static IServiceCollection AddSimulations(this IServiceCollection services, IConfiguration configuration)
@@ -46,6 +48,7 @@ public static class SimulationEndpoints
             options.Cookie.Name = ".HelloWorld.Simulations.Antiforgery";
             options.Cookie.SameSite = SameSiteMode.Strict;
             options.Cookie.HttpOnly = true;
+            options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
         });
         return services;
     }
@@ -63,17 +66,33 @@ public static class SimulationEndpoints
         }
 
         AccessMode accessMode;
-        if (app.Environment.IsDevelopment())
-        {
-            accessMode = AccessMode.LocalLoopback;
-        }
-        else if (string.Equals(app.Configuration["WEBSITE_AUTH_ENABLED"], "true", StringComparison.OrdinalIgnoreCase))
+        byte[]? accessKey = null;
+        var isAppService = !string.IsNullOrWhiteSpace(app.Configuration["WEBSITE_INSTANCE_ID"]);
+        if (isAppService && string.Equals(app.Configuration["WEBSITE_AUTH_ENABLED"], "true", StringComparison.OrdinalIgnoreCase))
         {
             accessMode = AccessMode.AppServiceAuthentication;
         }
+        else if (!isAppService && app.Environment.IsDevelopment())
+        {
+            accessMode = AccessMode.LocalLoopback;
+        }
+        else if (options.AccessKey is { Length: AccessKeyByteCount * 2 } configuredKey
+            && configuredKey.All(char.IsAsciiHexDigit))
+        {
+            accessMode = AccessMode.AccessKey;
+            accessKey = Convert.FromHexString(configuredKey);
+        }
         else
         {
-            logger.BlockedWithoutPlatformAuth(environmentName);
+            logger.AccessNotConfigured(environmentName);
+            app.MapGet(RoutePrefix, (HttpContext http) =>
+            {
+                SetNoCache(http);
+                return Results.Problem(
+                    statusCode: StatusCodes.Status503ServiceUnavailable,
+                    title: "Simulations are enabled, but access is not configured.",
+                    detail: "Configure App Service Authentication or a simulator access key for this deployment.");
+            });
             return app;
         }
 
@@ -87,12 +106,15 @@ public static class SimulationEndpoints
             .AddEndpointFilter(async (context, next) =>
             {
                 var http = context.HttpContext;
-                // Match antiforgery's own values so it doesn't log a header-override warning on every GET.
-                http.Response.Headers.CacheControl = "no-cache, no-store";
-                http.Response.Headers.Pragma = "no-cache";
-                var denial = CheckAccess(http, accessMode);
+                SetNoCache(http);
+                var denial = CheckAccess(http, accessMode, accessKey);
                 if (denial is { } failure)
                 {
+                    if (accessMode == AccessMode.AccessKey && failure.StatusCode == StatusCodes.Status401Unauthorized)
+                    {
+                        http.Response.Headers.WWWAuthenticate = "Bearer";
+                    }
+
                     logger.AccessDenied(failure.StatusCode, failure.Reason, http.Request.Path);
                     return Results.Problem(statusCode: failure.StatusCode, title: failure.Reason);
                 }
@@ -246,19 +268,49 @@ public static class SimulationEndpoints
         return app;
     }
 
-    private static (int StatusCode, string Reason)? CheckAccess(HttpContext http, AccessMode mode)
+    private static void SetNoCache(HttpContext http)
+    {
+        // Match the headers emitted by antiforgery.
+        http.Response.Headers.CacheControl = "no-cache, no-store";
+        http.Response.Headers.Pragma = "no-cache";
+    }
+
+    private static (int StatusCode, string Reason)? CheckAccess(HttpContext http, AccessMode mode, byte[]? accessKey)
     {
         if (mode == AccessMode.LocalLoopback)
         {
             var remote = http.Connection.RemoteIpAddress;
-            return remote is not null && IPAddress.IsLoopback(remote)
+            var host = http.Request.Host.Host;
+            var isLocalHost = string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+                || (IPAddress.TryParse(host.Trim('[', ']'), out var hostAddress) && IPAddress.IsLoopback(hostAddress));
+            return isLocalHost && remote is not null && IPAddress.IsLoopback(remote)
                 ? null
                 : (StatusCodes.Status403Forbidden, "Simulations are only available to local (loopback) callers in Development");
         }
 
-        return string.IsNullOrWhiteSpace(http.Request.Headers[PrincipalIdHeaderName].ToString())
-            ? (StatusCodes.Status401Unauthorized, "Sign-in through App Service Authentication is required")
-            : null;
+        if (mode == AccessMode.AppServiceAuthentication)
+        {
+            return string.IsNullOrWhiteSpace(http.Request.Headers[PrincipalIdHeaderName].ToString())
+                ? (StatusCodes.Status401Unauthorized, "Sign-in through App Service Authentication is required")
+                : null;
+        }
+
+        if (!http.Request.IsHttps)
+        {
+            return (StatusCodes.Status403Forbidden, "Open this page over HTTPS to use the simulator access key.");
+        }
+
+        var authorization = http.Request.Headers.Authorization;
+        Span<byte> suppliedKey = stackalloc byte[AccessKeyByteCount];
+        return accessKey is not null
+            && authorization.Count == 1
+            && authorization[0] is string header
+            && header.Length == AccessKeyByteCount * 2 + BearerPrefix.Length
+            && header.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase)
+            && Convert.FromHexString(header.AsSpan(BearerPrefix.Length), suppliedKey, out _, out _) == OperationStatus.Done
+            && CryptographicOperations.FixedTimeEquals(suppliedKey, accessKey)
+                ? null
+                : (StatusCodes.Status401Unauthorized, "Enter a valid simulator access key.");
     }
 
     private static IResult StartBackground(

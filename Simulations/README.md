@@ -2,7 +2,7 @@
 
 ## Description
 
-Opt-in troubleshooting simulator for the app. It produces bounded, real CPU,
+Default-on troubleshooting simulator for the app. It produces bounded, real CPU,
 memory, latency, error, and dependency-failure signals, with correlated
 structured logs, so monitoring and troubleshooting tools can be exercised safely
 on a test app.
@@ -10,10 +10,10 @@ on a test app.
 ## Architecture
 
 - **Endpoints** are the entry point. Registration adds options, the runner, and
-  antiforgery. Mapping decides at startup whether to expose anything (disabled,
-  Development loopback-only, or App Service Authentication required). It then
-  maps the `/api/simulations` group with an access filter on every route and an
-  antiforgery filter on every POST.
+  antiforgery. Mapping selects an access mode: Development loopback, App
+  Service Authentication, or an access key over HTTPS. On deployments without
+  one of those methods, only a status route is available. The access filter
+  protects all scenario routes, and an antiforgery filter protects every POST.
 - **Options** bind the `Simulations` configuration section. They become
   **presets**, the only source of durations, sizes, and worker counts.
   Configuration can shorten presets but never lengthen them.
@@ -38,7 +38,5 @@ on a test app.
 - The fake dependency makes no outbound calls, so it produces no dependency
   telemetry in APM tools. Add a real outbound call to a controlled test endpoint
   if dependency telemetry is needed.
-- Azure access relies on App Service Authentication being configured to reject
-  unauthenticated requests. The app checks that authentication is enabled and
-  that a principal header is present, but does not enforce an allow-list of
-  users.
+- When using App Service Authentication, restrict it to approved testers at the
+  platform level; the app does not maintain a second allowlist.
